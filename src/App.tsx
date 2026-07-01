@@ -20,7 +20,9 @@ import {
 } from 'lucide-react';
 
 export default function App() {
-  const [token, setToken] = useState<string | null>(localStorage.getItem('agrisphere_token'));
+  const [token, setToken] = useState<string | null>(
+    localStorage.getItem('agrisphere_token') || sessionStorage.getItem('agrisphere_token')
+  );
   const [user, setUser] = useState<User | null>(null);
   const [viewState, setViewState] = useState<'landing' | 'auth' | 'app'>('landing');
   const [activeTab, setActiveTab] = useState<string>('home');
@@ -59,8 +61,12 @@ export default function App() {
     }
   }, [token]);
 
-  const handleAuthSuccess = (newToken: string, newUser: any) => {
-    localStorage.setItem('agrisphere_token', newToken);
+  const handleAuthSuccess = (newToken: string, newUser: any, rememberMe = true) => {
+    if (rememberMe) {
+      localStorage.setItem('agrisphere_token', newToken);
+    } else {
+      sessionStorage.setItem('agrisphere_token', newToken);
+    }
     setToken(newToken);
     setUser(newUser);
     setViewState('app');
@@ -68,6 +74,7 @@ export default function App() {
 
   const handleLogout = () => {
     localStorage.removeItem('agrisphere_token');
+    sessionStorage.removeItem('agrisphere_token');
     setToken(null);
     setUser(null);
     setViewState('landing');

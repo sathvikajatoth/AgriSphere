@@ -8,7 +8,7 @@ import {
 const API_BASE = '/api';
 
 function getHeaders() {
-  const token = localStorage.getItem('agrisphere_token');
+  const token = localStorage.getItem('agrisphere_token') || sessionStorage.getItem('agrisphere_token');
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -42,6 +42,19 @@ export const services = {
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.error || 'Failed to login');
+    }
+    return res.json();
+  },
+
+  async forgotPassword(data: any): Promise<{ message: string }> {
+    const res = await fetch(`${API_BASE}/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to reset password');
     }
     return res.json();
   },

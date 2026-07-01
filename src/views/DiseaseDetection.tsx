@@ -1,11 +1,44 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { services } from '../lib/services';
 import { DiseaseDetectionResult } from '../types';
 import { 
   Upload, ShieldAlert, CheckCircle, Sparkles, AlertTriangle, RefreshCw, XCircle, AlertCircle, 
   FileImage, ClipboardList, MapPin, Phone, ExternalLink, Navigation, Compass, 
-  Map as MapIcon, Search, ShoppingBag, Landmark, Sprout, HeartPulse, Check 
+  Map as MapIcon, Search, ShoppingBag, Landmark, Sprout, HeartPulse, Check, Plus, ChevronDown, ChevronUp 
 } from 'lucide-react';
+
+const BUILT_IN_CROPS = [
+  "Maize", "Corn", "Rice", "Wheat", "Barley", "Millet", "Sorghum", "Cotton", "Sugarcane", "Groundnut",
+  "Peanut", "Soybean", "Sunflower", "Mustard", "Sesame", "Tomato", "Potato", "Onion", "Garlic", "Brinjal",
+  "Eggplant", "Chilli", "Capsicum", "Okra", "Cabbage", "Cauliflower", "Broccoli", "Carrot", "Radish", "Beetroot",
+  "Spinach", "Lettuce", "Cucumber", "Pumpkin", "Bottle Gourd", "Bitter Gourd", "Ridge Gourd", "Snake Gourd", "Ash Gourd", "Watermelon",
+  "Muskmelon", "Papaya", "Banana", "Mango", "Guava", "Apple", "Orange", "Lemon", "Pomegranate", "Grapes",
+  "Pear", "Peach", "Plum", "Cherry", "Dragon Fruit", "Jackfruit", "Coconut", "Arecanut", "Coffee", "Tea",
+  "Black Pepper", "Cardamom", "Turmeric", "Ginger", "Coriander", "Mint", "Fenugreek", "Cashew", "Rubber", "Jute",
+  "Tobacco", "Avocado", "Strawberry", "Blueberry", "Blackberry", "Raspberry", "Pineapple", "Kiwi", "Almond", "Walnut",
+  "Pistachio", "Chickpea", "Lentil", "Green Gram", "Black Gram", "Pigeon Pea", "Cowpea", "French Bean", "Cluster Bean", "Broad Bean",
+  "Sweet Potato", "Tapioca", "Yam", "Colocasia", "Clove", "Nutmeg", "Cinnamon", "Vanilla", "Cocoa", "Saffron",
+  "Marigold", "Rose", "Jasmine", "Chrysanthemum", "Tulip", "Orchid", "Lavender", "Aloe Vera", "Neem", "Ashwagandha"
+];
+
+const highlightMatch = (text: string, query: string) => {
+  if (!query.trim()) return <span>{text}</span>;
+  const regex = new RegExp(`(${query.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')})`, 'gi');
+  const parts = text.split(regex);
+  return (
+    <span>
+      {parts.map((part, i) => 
+        regex.test(part) ? (
+          <mark key={i} className="bg-emerald-100 text-emerald-950 font-extrabold rounded-sm px-0.5">
+            {part}
+          </mark>
+        ) : (
+          part
+        )
+      )}
+    </span>
+  );
+};
 
 export default function DiseaseDetection() {
   const [loading, setLoading] = useState(false);
@@ -13,6 +46,103 @@ export default function DiseaseDetection() {
   const [image, setImage] = useState<string | null>(null);
   const [selectedSymptoms, setSelectedSymptoms] = useState<string[]>([]);
   const [result, setResult] = useState<DiseaseDetectionResult | null>(null);
+
+  // Searchable Crop Selector states
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [focusedIndex, setFocusedIndex] = useState(-1);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  // Sync searchQuery with cropType
+  useEffect(() => {
+    setSearchQuery(cropType);
+  }, [cropType]);
+
+  // Click outside to close dropdown
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setIsDropdownOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, []);
+
+  // Filter crops in real time
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const filteredSuggestions = BUILT_IN_CROPS.filter(crop =>
+    crop.toLowerCase().includes(trimmedQuery)
+  );
+
+  const handleSelectCrop = (crop: string) => {
+    setCropType(crop);
+    setIsDropdownOpen(false);
+    setFocusedIndex(-1);
+  };
+
+  const handleFocus = (e: React.FocusEvent<HTMLInputElement>) => {
+    setIsDropdownOpen(true);
+    e.target.select();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!isDropdownOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        setIsDropdownOpen(true);
+        e.preventDefault();
+      }
+      return;
+    }
+
+    const suggestionsCount = filteredSuggestions.length;
+    const hasCustomOption = trimmedQuery.length > 0 && !BUILT_IN_CROPS.some(c => c.toLowerCase() === trimmedQuery);
+    const totalOptionsCount = suggestionsCount + (hasCustomOption ? 1 : 0);
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setFocusedIndex(prev => {
+        const next = prev + 1;
+        return next >= totalOptionsCount ? 0 : next;
+      });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setFocusedIndex(prev => {
+        const next = prev - 1;
+        return next < 0 ? totalOptionsCount - 1 : next;
+      });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (focusedIndex >= 0 && focusedIndex < totalOptionsCount) {
+        if (focusedIndex < suggestionsCount) {
+          handleSelectCrop(filteredSuggestions[focusedIndex]);
+        } else {
+          handleSelectCrop(searchQuery);
+        }
+      } else if (suggestionsCount > 0) {
+        handleSelectCrop(filteredSuggestions[0]);
+      } else if (hasCustomOption) {
+        handleSelectCrop(searchQuery);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setIsDropdownOpen(false);
+      setFocusedIndex(-1);
+      (e.target as HTMLInputElement).blur();
+    }
+  };
+
+  // Auto scroll focused item into view
+  useEffect(() => {
+    if (focusedIndex >= 0 && isDropdownOpen) {
+      const el = document.getElementById(`crop-option-${focusedIndex}`);
+      if (el) {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }, [focusedIndex, isDropdownOpen]);
 
   // States for user location, presets, filtering, and interaction
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number; label: string; isDefault: boolean }>({
@@ -313,24 +443,104 @@ export default function DiseaseDetection() {
             Field Report Parameters
           </h3>
 
-          <div>
+          <div className="relative" ref={dropdownRef}>
             <label className="block text-xs font-bold text-slate-500 uppercase mb-2">1. Select Target Crop</label>
-            <div className="grid grid-cols-3 gap-2">
-              {['Chilli', 'Tomato', 'Wheat', 'Potato', 'Rice', 'Cotton'].map((crop) => (
-                <button
-                  type="button"
-                  key={crop}
-                  onClick={() => handleSimulateSelect(crop)}
-                  className={`text-xs font-semibold py-2 px-2.5 rounded-xl border text-center transition ${
-                    cropType === crop 
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm shadow-emerald-600/10' 
-                      : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-200'
-                  }`}
-                >
-                  {crop}
-                </button>
-              ))}
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                <Search className="h-4 w-4 text-slate-400" />
+              </div>
+              <input
+                type="text"
+                placeholder="Search or select a crop..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setIsDropdownOpen(true);
+                  setFocusedIndex(-1);
+                }}
+                onFocus={handleFocus}
+                onKeyDown={handleKeyDown}
+                className="w-full pl-9 pr-10 py-2.5 text-xs font-medium bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition shadow-sm placeholder:text-slate-400"
+              />
+              <button
+                type="button"
+                onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+                className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 transition"
+              >
+                {isDropdownOpen ? (
+                  <ChevronUp className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
+                )}
+              </button>
             </div>
+
+            {/* Suggestions Dropdown */}
+            {isDropdownOpen && (
+              <div className="absolute z-50 w-full mt-1.5 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden max-h-64 flex flex-col">
+                <div className="overflow-y-auto flex-1 max-h-56 scrollbar-thin">
+                  {filteredSuggestions.length > 0 ? (
+                    filteredSuggestions.map((crop, idx) => {
+                      const isFocused = focusedIndex === idx;
+                      const isSelected = cropType === crop;
+                      return (
+                        <button
+                          key={crop}
+                          type="button"
+                          id={`crop-option-${idx}`}
+                          onClick={() => handleSelectCrop(crop)}
+                          onMouseEnter={() => setFocusedIndex(idx)}
+                          className={`w-full text-left px-4 py-2 flex items-center justify-between text-xs font-semibold transition ${
+                            isFocused 
+                              ? 'bg-emerald-50 text-emerald-900 font-bold' 
+                              : isSelected 
+                              ? 'bg-slate-55 text-emerald-800 font-semibold' 
+                              : 'text-slate-700 hover:bg-slate-50/50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <Sprout className={`w-3.5 h-3.5 ${isSelected ? 'text-emerald-600' : 'text-slate-400'}`} />
+                            {highlightMatch(crop, searchQuery)}
+                          </span>
+                          {isSelected && (
+                            <Check className="w-3.5 h-3.5 text-emerald-600 font-bold" />
+                          )}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <div className="p-4 text-center text-slate-405 text-xs font-medium">
+                      No crop found.
+                    </div>
+                  )}
+                </div>
+
+                {/* Use custom crop option */}
+                {trimmedQuery.length > 0 && !BUILT_IN_CROPS.some(c => c.toLowerCase() === trimmedQuery) && (
+                  <button
+                    type="button"
+                    id={`crop-option-${filteredSuggestions.length}`}
+                    onClick={() => handleSelectCrop(searchQuery)}
+                    className={`w-full text-left px-4 py-2.5 text-xs font-semibold flex items-center gap-2 border-t border-slate-100 transition ${
+                      focusedIndex === filteredSuggestions.length
+                        ? 'bg-emerald-50 text-emerald-900 font-extrabold'
+                        : 'text-emerald-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Plus className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
+                    <span>Use "{searchQuery}" anyway</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Selected Crop Badge */}
+            {cropType && (
+              <div className="mt-2.5 p-3 bg-emerald-50 border border-emerald-200/65 rounded-xl text-xs font-semibold text-emerald-800 flex flex-col gap-1 w-full sm:w-fit transition-all duration-300">
+                <span className="text-[10px] text-emerald-600 uppercase tracking-wider font-extrabold">Selected Crop:</span>
+                <span className="flex items-center gap-1.5 text-sm font-black text-emerald-950">🌱 {cropType}</span>
+              </div>
+            )}
           </div>
 
           <div>

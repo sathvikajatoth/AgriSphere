@@ -2,7 +2,8 @@ import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
-import { db } from './src/lib/server-db';
+import { db, hashPassword } from './src/lib/server-db';
+import { User } from './src/types';
 
 const PORT = 3000;
 
@@ -126,7 +127,7 @@ async function startServer() {
   // 1. USER AUTHENTICATION ENDPOINTS
   // ==========================================
   
-  app.post('/api/auth/register', (req, res) => {
+  app.post('/api/auth/register', async (req, res) => {
     const { name, email, password, role, phone, location, farmSize, soilType } = req.body;
     
     if (!name || !email || !password) {
@@ -134,9 +135,13 @@ async function startServer() {
     }
 
     const trimmedEmail = email.toLowerCase().trim();
-    const existing = db.users.find(u => u.email === trimmedEmail);
+    const existing = await db.findUserByEmail(trimmedEmail);
     if (existing) {
-      return res.status(400).json({ error: 'Email already registered' });
+      return res.status(400).json({ error: 'Account already exists. Please login.' });
+    }
+
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
     }
 
     const newUser = {
@@ -151,14 +156,13 @@ async function startServer() {
       createdAt: new Date().toISOString()
     };
 
-    db.users.push(newUser);
-    db.passwords[trimmedEmail] = password;
+    await db.createUser(newUser, password);
 
     const token = signToken(newUser);
     res.status(201).json({ token, user: newUser });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const { email, password } = req.body;
     
     if (!email || !password) {
@@ -166,10 +170,15 @@ async function startServer() {
     }
 
     const trimmedEmail = email.toLowerCase().trim();
-    const user = db.users.find(u => u.email === trimmedEmail);
-    const storedPass = db.passwords[trimmedEmail];
+    const user = await db.findUserByEmail(trimmedEmail);
+    const storedPass = await db.getPasswordHash(trimmedEmail);
 
-    if (!user || storedPass !== password) {
+    if (!user || !storedPass) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    const inputHashed = 'hashed_' + hashPassword(password);
+    if (storedPass !== password && storedPass !== inputHashed) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
@@ -177,8 +186,29 @@ async function startServer() {
     res.json({ token, user });
   });
 
-  app.get('/api/auth/profile', authenticateToken, (req, res) => {
-    let user = db.users.find(u => u.id === (req as any).user.id);
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    const { email, newPassword } = req.body;
+    if (!email || !newPassword) {
+      return res.status(400).json({ error: 'Email and new password are required' });
+    }
+
+    const trimmedEmail = email.toLowerCase().trim();
+    const user = await db.findUserByEmail(trimmedEmail);
+    if (!user) {
+      return res.status(404).json({ error: 'No account registered with this email address' });
+    }
+
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    }
+
+    await db.updatePassword(trimmedEmail, newPassword);
+    res.json({ message: 'Password reset successfully' });
+  });
+
+  app.get('/api/auth/profile', authenticateToken, async (req, res) => {
+    const tokenId = (req as any).user.id;
+    let user = await db.findUserById(tokenId);
     if (!user) {
       const tokenUser = (req as any).user;
       if (tokenUser && tokenUser.id) {
@@ -193,7 +223,7 @@ async function startServer() {
           soilType: tokenUser.soilType || '',
           createdAt: tokenUser.createdAt || new Date().toISOString()
         };
-        db.users.push(user);
+        await db.createUser(user, 'default_recovered_pwd123');
       }
     }
 
@@ -203,14 +233,15 @@ async function startServer() {
     res.json(user);
   });
 
-  app.put('/api/auth/profile', authenticateToken, (req, res) => {
+  app.put('/api/auth/profile', authenticateToken, async (req, res) => {
     const { name, phone, location, farmSize, soilType } = req.body;
-    let userIndex = db.users.findIndex(u => u.id === (req as any).user.id);
+    const tokenId = (req as any).user.id;
+    let user = await db.findUserById(tokenId);
     
-    if (userIndex === -1) {
+    if (!user) {
       const tokenUser = (req as any).user;
       if (tokenUser && tokenUser.id) {
-        const recoveredUser = {
+        user = {
           id: tokenUser.id,
           name: tokenUser.name || 'Recovered User',
           email: tokenUser.email || '',
@@ -221,27 +252,26 @@ async function startServer() {
           soilType: tokenUser.soilType || '',
           createdAt: tokenUser.createdAt || new Date().toISOString()
         };
-        db.users.push(recoveredUser);
-        userIndex = db.users.length - 1;
+        await db.createUser(user, 'default_recovered_pwd123');
       }
     }
 
-    if (userIndex === -1) {
+    if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const updatedUser = {
-      ...db.users[userIndex],
-      name: name || db.users[userIndex].name,
-      phone: phone !== undefined ? phone : db.users[userIndex].phone,
-      location: location !== undefined ? location : db.users[userIndex].location,
-      farmSize: farmSize !== undefined ? parseFloat(farmSize) : db.users[userIndex].farmSize,
-      soilType: soilType !== undefined ? soilType : db.users[userIndex].soilType
+    const updatedFields: Partial<User> = {
+      name: name !== undefined ? name : user.name,
+      phone: phone !== undefined ? phone : user.phone,
+      location: location !== undefined ? location : user.location,
+      farmSize: farmSize !== undefined ? (farmSize ? parseFloat(farmSize) : undefined) : user.farmSize,
+      soilType: soilType !== undefined ? soilType : user.soilType,
     };
 
-    db.users[userIndex] = updatedUser;
+    const updatedUser = await db.updateUserProfile(user.id, updatedFields);
     res.json(updatedUser);
   });
+
 
   // ==========================================
   // 2. WEATHER INTELLIGENCE ENDPOINTS
@@ -655,15 +685,14 @@ You support English, Hindi (translated cleanly), and Telugu (translated with cor
     res.json(db.users);
   });
 
-  app.delete('/api/admin/users/:id', authenticateToken, (req, res) => {
+  app.delete('/api/admin/users/:id', authenticateToken, async (req, res) => {
     if ((req as any).user.role !== 'admin') {
       return res.status(403).json({ error: 'Access denied: Admin role required' });
     }
-    const idx = db.users.findIndex(u => u.id === req.params.id);
-    if (idx === -1) {
+    const success = await db.deleteUser(req.params.id);
+    if (!success) {
       return res.status(404).json({ error: 'User not found' });
     }
-    db.users.splice(idx, 1);
     res.json({ success: true });
   });
 

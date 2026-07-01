@@ -1,8 +1,90 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { MongoClient, Db } from 'mongodb';
 import { 
   User, RecommendedCrop, WeatherInfo, DiseaseDetectionResult, 
   FertilizerRecommendationResult, MarketPriceItem, GovernmentScheme, 
   AgricultureNews, YieldPredictionResult, AdminUsageStats, ChatMessage
 } from '../types';
+
+export function hashPassword(password: string): string {
+  return crypto.createHash('sha256').update(password + 'agrisphere_salt_secure_123!').digest('hex');
+}
+
+const DB_FILE = path.resolve(process.cwd(), 'db_store.json');
+
+let mongoClient: MongoClient | null = null;
+let mongoDb: Db | null = null;
+let mongoConnected = false;
+
+export async function connectToMongoDB(): Promise<Db | null> {
+  const uri = process.env.MONGODB_URI;
+  if (!uri || uri === 'MY_MONGODB_URI' || uri.trim() === '') {
+    return null;
+  }
+  if (mongoConnected && mongoDb) {
+    return mongoDb;
+  }
+  try {
+    if (!mongoClient) {
+      mongoClient = new MongoClient(uri, {
+        serverSelectionTimeoutMS: 5000,
+      });
+    }
+    await mongoClient.connect();
+    mongoDb = mongoClient.db();
+    mongoConnected = true;
+    console.log('\x1b[32m%s\x1b[0m', `[MongoDB] Connected successfully to database: ${mongoDb.databaseName}`);
+    
+    // Seed default users to MongoDB if they don't exist
+    const usersCol = mongoDb.collection('users');
+    const count = await usersCol.countDocuments();
+    if (count === 0) {
+      console.log('[MongoDB] Seeding default credentials...');
+      const defaultUsers = [
+        {
+          id: 'usr_1',
+          name: 'Ramesh Kumar',
+          email: 'ramesh@agrisphere.com',
+          role: 'farmer',
+          phone: '+91 98765 43210',
+          location: 'Punjab, India',
+          farmSize: 5.4,
+          soilType: 'Alluvial',
+          passwordHash: 'hashed_' + hashPassword('farmer123'),
+          createdAt: new Date().toISOString()
+        },
+        {
+          id: 'usr_2',
+          name: 'Dr. Savitha Murthy',
+          email: 'savitha@agrisphere.com',
+          role: 'expert',
+          phone: '+91 94440 12345',
+          location: 'Telangana, India',
+          passwordHash: 'hashed_' + hashPassword('expert123'),
+          createdAt: new Date().toISOString()
+        },
+        {
+          id: 'usr_admin',
+          name: 'AgriSphere Admin',
+          email: 'admin@agrisphere.com',
+          role: 'admin',
+          phone: '+91 90000 00000',
+          location: 'New Delhi, India',
+          passwordHash: 'hashed_' + hashPassword('admin123'),
+          createdAt: new Date().toISOString()
+        }
+      ];
+      await usersCol.insertMany(defaultUsers);
+    }
+    return mongoDb;
+  } catch (err: any) {
+    console.warn('[MongoDB] Connection failed, using JSON backup database:', err.message || err);
+    mongoConnected = false;
+    return null;
+  }
+}
 
 // Let's implement an in-memory/JSON state database that pre-loads incredible sample data
 // to act as MongoDB collections for final year demonstration!
@@ -44,6 +126,255 @@ export class ServerDatabase {
     'savitha@agrisphere.com': 'expert123',
     'admin@agrisphere.com': 'admin123'
   };
+
+  constructor() {
+    this.load();
+    connectToMongoDB().catch(err => {
+      console.warn('[MongoDB] Initial asynchronous connection check failed (will retry on operation):', err.message || err);
+    });
+  }
+
+  load() {
+    try {
+      if (fs.existsSync(DB_FILE)) {
+        const dataStr = fs.readFileSync(DB_FILE, 'utf8');
+        const parsed = JSON.parse(dataStr);
+        if (parsed.users && Array.isArray(parsed.users)) {
+          this.users = parsed.users;
+        }
+        if (parsed.passwords && typeof parsed.passwords === 'object') {
+          this.passwords = parsed.passwords;
+        }
+        if (typeof parsed.predictionsCount === 'number') {
+          this.predictionsCount = parsed.predictionsCount;
+        }
+        if (typeof parsed.diseaseScansCount === 'number') {
+          this.diseaseScansCount = parsed.diseaseScansCount;
+        }
+        if (parsed.chatHistory && Array.isArray(parsed.chatHistory)) {
+          this.chatHistory = parsed.chatHistory;
+        }
+      } else {
+        // Hash the baseline passwords
+        Object.keys(this.passwords).forEach(email => {
+          const raw = this.passwords[email];
+          if (!raw.startsWith('hashed_')) {
+            this.passwords[email] = 'hashed_' + hashPassword(raw);
+          }
+        });
+        this.save();
+      }
+    } catch (e) {
+      console.error('Error loading db_store.json, using defaults:', e);
+    }
+  }
+
+  save() {
+    try {
+      const dir = path.dirname(DB_FILE);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(DB_FILE, JSON.stringify({
+        users: this.users,
+        passwords: this.passwords,
+        predictionsCount: this.predictionsCount,
+        diseaseScansCount: this.diseaseScansCount,
+        chatHistory: this.chatHistory
+      }, null, 2), 'utf8');
+    } catch (e) {
+      console.error('Error writing db_store.json:', e);
+    }
+  }
+
+  // Find user by email
+  async findUserByEmail(email: string): Promise<User | null> {
+    const trimmedEmail = email.toLowerCase().trim();
+    const dbMongo = await connectToMongoDB();
+    if (dbMongo) {
+      try {
+        const u = await dbMongo.collection('users').findOne({ email: trimmedEmail });
+        if (u) {
+          return {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            role: u.role,
+            phone: u.phone,
+            location: u.location,
+            farmSize: u.farmSize,
+            soilType: u.soilType,
+            createdAt: u.createdAt
+          };
+        }
+      } catch (err) {
+        console.error('[MongoDB] Error finding user by email:', err);
+      }
+    }
+    const localUser = this.users.find(u => u.email === trimmedEmail);
+    return localUser || null;
+  }
+
+  // Get password hash by email
+  async getPasswordHash(email: string): Promise<string | null> {
+    const trimmedEmail = email.toLowerCase().trim();
+    const dbMongo = await connectToMongoDB();
+    if (dbMongo) {
+      try {
+        const u = await dbMongo.collection('users').findOne({ email: trimmedEmail });
+        if (u && u.passwordHash) {
+          return u.passwordHash;
+        }
+      } catch (err) {
+        console.error('[MongoDB] Error getting password hash:', err);
+      }
+    }
+    return this.passwords[trimmedEmail] || null;
+  }
+
+  // Create a new user (saves to MongoDB and local JSON)
+  async createUser(newUser: User, plainPasswordStr: string): Promise<void> {
+    const trimmedEmail = newUser.email.toLowerCase().trim();
+    const passwordHash = 'hashed_' + hashPassword(plainPasswordStr);
+
+    // Save to local JSON first
+    this.users.push(newUser);
+    this.passwords[trimmedEmail] = passwordHash;
+    this.save();
+
+    // Save to MongoDB asynchronously
+    const dbMongo = await connectToMongoDB();
+    if (dbMongo) {
+      try {
+        await dbMongo.collection('users').insertOne({
+          ...newUser,
+          passwordHash
+        });
+        console.log(`[MongoDB] Successfully saved user to database: ${trimmedEmail}`);
+      } catch (err) {
+        console.error('[MongoDB] Error inserting user to database:', err);
+      }
+    }
+  }
+
+  // Find user by id
+  async findUserById(id: string): Promise<User | null> {
+    const dbMongo = await connectToMongoDB();
+    if (dbMongo) {
+      try {
+        const u = await dbMongo.collection('users').findOne({ id });
+        if (u) {
+          return {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            role: u.role,
+            phone: u.phone,
+            location: u.location,
+            farmSize: u.farmSize,
+            soilType: u.soilType,
+            createdAt: u.createdAt
+          };
+        }
+      } catch (err) {
+        console.error('[MongoDB] Error finding user by id:', err);
+      }
+    }
+    const localUser = this.users.find(u => u.id === id);
+    return localUser || null;
+  }
+
+  // Update user profile
+  async updateUserProfile(userId: string, updatedFields: Partial<User>): Promise<User | null> {
+    const index = this.users.findIndex(u => u.id === userId);
+    let updatedUser: User | null = null;
+    if (index !== -1) {
+      this.users[index] = { ...this.users[index], ...updatedFields };
+      updatedUser = this.users[index];
+      this.save();
+    }
+
+    const dbMongo = await connectToMongoDB();
+    if (dbMongo) {
+      try {
+        const filter = { id: userId };
+        const updateDoc = { $set: updatedFields };
+        await dbMongo.collection('users').updateOne(filter, updateDoc);
+        const u = await dbMongo.collection('users').findOne(filter);
+        if (u) {
+          updatedUser = {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            role: u.role,
+            phone: u.phone,
+            location: u.location,
+            farmSize: u.farmSize,
+            soilType: u.soilType,
+            createdAt: u.createdAt
+          };
+        }
+      } catch (err) {
+        console.error('[MongoDB] Error updating user profile:', err);
+      }
+    }
+    return updatedUser;
+  }
+
+  // Update password (reset)
+  async updatePassword(email: string, plainPasswordStr: string): Promise<boolean> {
+    const trimmedEmail = email.toLowerCase().trim();
+    const passwordHash = 'hashed_' + hashPassword(plainPasswordStr);
+    let found = false;
+
+    if (this.users.some(u => u.email === trimmedEmail)) {
+      this.passwords[trimmedEmail] = passwordHash;
+      this.save();
+      found = true;
+    }
+
+    const dbMongo = await connectToMongoDB();
+    if (dbMongo) {
+      try {
+        const res = await dbMongo.collection('users').updateOne(
+          { email: trimmedEmail },
+          { $set: { passwordHash } }
+        );
+        if (res.modifiedCount > 0 || res.matchedCount > 0) {
+          found = true;
+        }
+      } catch (err) {
+        console.error('[MongoDB] Error updating password:', err);
+      }
+    }
+    return found;
+  }
+
+  // Delete user
+  async deleteUser(userId: string): Promise<boolean> {
+    let success = false;
+    const index = this.users.findIndex(u => u.id === userId);
+    if (index !== -1) {
+      const email = this.users[index].email;
+      this.users.splice(index, 1);
+      delete this.passwords[email];
+      this.save();
+      success = true;
+    }
+
+    const dbMongo = await connectToMongoDB();
+    if (dbMongo) {
+      try {
+        const res = await dbMongo.collection('users').deleteOne({ id: userId });
+        if (res.deletedCount > 0) {
+          success = true;
+        }
+      } catch (err) {
+        console.error('[MongoDB] Error deleting user:', err);
+      }
+    }
+    return success;
+  }
 
   crops = [
     { name: 'Rice', season: 'kharif', pHRange: [5.5, 6.5], waterReq: 'High', expectedYield: '1.8 - 2.5 Tons/Acre' },
@@ -238,6 +569,7 @@ export class ServerDatabase {
     });
 
     this.predictionsCount++;
+    this.save();
     return results.sort((a, b) => b.suitabilityScore - a.suitabilityScore);
   }
 
